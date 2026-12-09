@@ -48,6 +48,8 @@ flowchart LR
 - Shared lease state in Consul KV with CAS-based concurrency control
 - A lease with more than half of its time left is answered without a
   write, and the client is told the time left
+- At most 128 requests handled at once; a request beyond that is dropped,
+  and the client sends it again
 - Configuration in Consul KV, read on startup and watched for changes
 
 ## Bootstrap
