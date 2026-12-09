@@ -130,10 +130,10 @@ func (s *ConsulStore) writeLeasesCAS(ctx context.Context, ls leaseSet, modifyInd
 	return ok, nil
 }
 
-func (s *ConsulStore) Allocate(ctx context.Context, hwaddr net.HardwareAddr) (net.IP, error) {
+func (s *ConsulStore) Allocate(ctx context.Context, hwaddr net.HardwareAddr) (net.IP, time.Time, error) {
 	cfg := s.config.Get()
 	if cfg == nil {
-		return nil, errors.New("no configuration available")
+		return nil, time.Time{}, errors.New("no configuration available")
 	}
 
 	key := hwaddr.String()
@@ -141,46 +141,60 @@ func (s *ConsulStore) Allocate(ctx context.Context, hwaddr net.HardwareAddr) (ne
 	for attempt := 0; attempt < maxCASRetries; attempt++ {
 		ls, idx, err := s.readLeases(ctx)
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 
 		now := time.Now()
 		ls.gc(now)
 
-		var chosen net.IP
-		if existing, ok := ls[key]; ok {
-			chosen = net.ParseIP(existing.IP).To4()
-		} else {
-			start := ipToUint32(cfg.RangeStart)
-			end := ipToUint32(cfg.RangeEnd)
-			for n := start; n <= end; n++ {
-				ip := uint32ToIP(n)
-				if ls.inUse(ip, now) {
-					continue
-				}
-				chosen = ip
-				break
-			}
-			if chosen == nil {
-				return nil, errors.New("no IP available in pool")
-			}
+		existing, held := ls[key]
+		// Returned as it is, not renewed: one boot asks several times
+		// within minutes, and every instance hears each DISCOVER, so a
+		// write per request makes all of them contend for the leases
+		// key. Half, as a client renews at half of the time it was
+		// given.
+		if held && existing.ExpiresAt.Sub(now) >= cfg.LeaseTime/2 {
+			return net.ParseIP(existing.IP).To4(), existing.ExpiresAt, nil
 		}
 
+		var chosen net.IP
+		if held {
+			chosen = net.ParseIP(existing.IP).To4()
+		} else {
+			chosen = firstFreeIP(ls, cfg, now)
+		}
+		if chosen == nil {
+			return nil, time.Time{}, errors.New("no IP available in pool")
+		}
+
+		expiresAt := now.Add(cfg.LeaseTime)
 		ls[key] = leaseRecord{
 			IP:        chosen.String(),
-			ExpiresAt: now.Add(cfg.LeaseTime),
+			ExpiresAt: expiresAt,
 		}
 
 		ok, err := s.writeLeasesCAS(ctx, ls, idx)
 		if err != nil {
-			return nil, err
+			return nil, time.Time{}, err
 		}
 		if ok {
-			return chosen, nil
+			return chosen, expiresAt, nil
 		}
 		s.log.Debug("CAS retry on Allocate", "attempt", attempt+1, "chaddr", key)
 	}
-	return nil, fmt.Errorf("CAS retries exhausted on Allocate")
+	return nil, time.Time{}, fmt.Errorf("CAS retries exhausted on Allocate")
+}
+
+func firstFreeIP(ls leaseSet, cfg *config.Config, now time.Time) net.IP {
+	start := ipToUint32(cfg.RangeStart)
+	end := ipToUint32(cfg.RangeEnd)
+	for n := start; n <= end; n++ {
+		ip := uint32ToIP(n)
+		if !ls.inUse(ip, now) {
+			return ip
+		}
+	}
+	return nil
 }
 
 func (s *ConsulStore) Renew(ctx context.Context, ip net.IP, hwaddr net.HardwareAddr) error {

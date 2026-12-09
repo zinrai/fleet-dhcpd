@@ -46,6 +46,8 @@ flowchart LR
 - For such a client, the configured URL as BootFilename, and the Vendor
   Class `HTTPClient` the firmware requires in the answer
 - Shared lease state in Consul KV with CAS-based concurrency control
+- A lease with more than half of its time left is answered without a
+  write, and the client is told the time left
 - Configuration in Consul KV, read on startup and watched for changes
 
 ## Bootstrap

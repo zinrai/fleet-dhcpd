@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net"
 	"testing"
+	"time"
 
 	"go.universe.tf/netboot/dhcp4"
 
@@ -23,10 +24,14 @@ const (
 	userClassIPXE = "iPXE"
 )
 
-type fixedStore struct{}
+// A store whose lease has leaseLeft to run, whatever the configured lease
+// time is.
+type fixedStore struct {
+	leaseLeft time.Duration
+}
 
-func (fixedStore) Allocate(context.Context, net.HardwareAddr) (net.IP, error) {
-	return net.ParseIP(testLeasedAddr).To4(), nil
+func (s fixedStore) Allocate(context.Context, net.HardwareAddr) (net.IP, time.Time, error) {
+	return net.ParseIP(testLeasedAddr).To4(), time.Now().Add(s.leaseLeft), nil
 }
 func (fixedStore) Renew(context.Context, net.IP, net.HardwareAddr) error   { return nil }
 func (fixedStore) Release(context.Context, net.IP, net.HardwareAddr) error { return nil }
@@ -42,7 +47,7 @@ func (fixedIface) Addrs() ([]net.Addr, error) {
 	}}, nil
 }
 
-func newTestHandler(t *testing.T) *Handler {
+func newTestHandler(t *testing.T, store fixedStore) *Handler {
 	t.Helper()
 	cfg, err := config.Parse([]byte(`{
   "subnet": "192.168.10.0/24",
@@ -55,7 +60,7 @@ func newTestHandler(t *testing.T) *Handler {
 		t.Fatalf("parse config: %v", err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	return NewHandler(fixedStore{}, config.NewHolder(cfg), log)
+	return NewHandler(store, config.NewHolder(cfg), log)
 }
 
 func request(typ dhcp4.MessageType, options dhcp4.Options) *dhcp4.Packet {
@@ -83,7 +88,12 @@ func selectingRequestFrom(vendorClass string) *dhcp4.Packet {
 
 func serve(t *testing.T, pkt *dhcp4.Packet) *dhcp4.Packet {
 	t.Helper()
-	resp, err := newTestHandler(t).ServeDHCP(context.Background(), pkt, fixedIface{})
+	return serveWith(t, fixedStore{leaseLeft: time.Hour}, pkt)
+}
+
+func serveWith(t *testing.T, store fixedStore, pkt *dhcp4.Packet) *dhcp4.Packet {
+	t.Helper()
+	resp, err := newTestHandler(t, store).ServeDHCP(context.Background(), pkt, fixedIface{})
 	if err != nil {
 		t.Fatalf("ServeDHCP: %v", err)
 	}
@@ -146,4 +156,25 @@ func TestIPXEGetsAnAddressOnly(t *testing.T) {
 	resp := serve(t, pkt)
 
 	assertNoBootAnswer(t, resp)
+}
+
+func leaseTimeOf(t *testing.T, resp *dhcp4.Packet) time.Duration {
+	t.Helper()
+	secs, err := resp.Options.Uint32(dhcp4.OptLeaseTime)
+	if err != nil {
+		t.Fatalf("lease time: %v", err)
+	}
+	return time.Duration(secs) * time.Second
+}
+
+// The configured lease time is one hour.
+func TestClientIsToldTheTimeItsLeaseHasLeft(t *testing.T) {
+	store := fixedStore{leaseLeft: 40 * time.Minute}
+
+	resp := serveWith(t, store, discoverFrom(classPXE))
+
+	got := leaseTimeOf(t, resp)
+	if got > 40*time.Minute || got < 39*time.Minute {
+		t.Errorf("lease time: got %s, want the 40m the lease has left", got)
+	}
 }

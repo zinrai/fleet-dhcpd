@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"net"
+	"time"
 )
 
 // LeaseStore abstracts persistent lease state. Implementations must
@@ -12,11 +13,11 @@ import (
 // bundled ConsulStore uses Consul KV CAS transactions to serialize
 // writes.
 type LeaseStore interface {
-	// Allocate returns an IP address for the given hardware address.
-	// If the client already has a binding, the same IP is returned.
-	// Otherwise a new IP is chosen from the configured range. The lease
-	// expiration is renewed.
-	Allocate(ctx context.Context, hwaddr net.HardwareAddr) (net.IP, error)
+	// Allocate returns an IP address for the given hardware address and
+	// the time its lease expires. If the client already has a binding,
+	// the same IP is returned. Otherwise a new IP is chosen from the
+	// configured range.
+	Allocate(ctx context.Context, hwaddr net.HardwareAddr) (net.IP, time.Time, error)
 
 	// Renew confirms an existing lease for hwaddr on ip. It returns an
 	// error if no matching lease exists.

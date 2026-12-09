@@ -19,6 +19,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"time"
 
 	"go.universe.tf/netboot/dhcp4"
 
@@ -116,10 +117,13 @@ func (h *Handler) makeOptions() (dhcp4.Options, error) {
 		opts[dhcp4.OptDomainName] = []byte(cfg.DomainName)
 	}
 
-	secs := uint32(cfg.LeaseTime.Seconds())
-	buf := make([]byte, 4)
-	binary.BigEndian.PutUint32(buf, secs)
-	opts[dhcp4.OptLeaseTime] = buf
+	opts[dhcp4.OptLeaseTime] = leaseTimeOption(cfg.LeaseTime)
 
 	return opts, nil
+}
+
+func leaseTimeOption(d time.Duration) []byte {
+	buf := make([]byte, 4)
+	binary.BigEndian.PutUint32(buf, uint32(d.Seconds()))
+	return buf
 }

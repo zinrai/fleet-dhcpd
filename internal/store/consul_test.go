@@ -87,7 +87,7 @@ func TestConsulStoreAllocate(t *testing.T) {
 	ctx := context.Background()
 
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
-	ip, err := s.Allocate(ctx, hw)
+	ip, _, err := s.Allocate(ctx, hw)
 	if err != nil {
 		t.Fatalf("Allocate: %v", err)
 	}
@@ -109,11 +109,11 @@ func TestConsulStoreAllocateStickyAcrossClients(t *testing.T) {
 	ctx := context.Background()
 
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
-	ip1, err := s1.Allocate(ctx, hw)
+	ip1, _, err := s1.Allocate(ctx, hw)
 	if err != nil {
 		t.Fatalf("s1.Allocate: %v", err)
 	}
-	ip2, err := s2.Allocate(ctx, hw)
+	ip2, _, err := s2.Allocate(ctx, hw)
 	if err != nil {
 		t.Fatalf("s2.Allocate: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestConsulStoreConcurrentAllocate(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			hw := net.HardwareAddr{0x52, 0x54, 0x00, 0x00, 0x00, byte(i)}
-			results[i], errs[i] = s.Allocate(ctx, hw)
+			results[i], _, errs[i] = s.Allocate(ctx, hw)
 		}(i)
 	}
 	wg.Wait()
@@ -166,7 +166,7 @@ func TestConsulStoreRenew(t *testing.T) {
 	ctx := context.Background()
 
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
-	ip, _ := s.Allocate(ctx, hw)
+	ip, _, _ := s.Allocate(ctx, hw)
 
 	if err := s.Renew(ctx, ip, hw); err != nil {
 		t.Errorf("Renew: %v", err)
@@ -191,12 +191,12 @@ func TestConsulStoreRelease(t *testing.T) {
 	ctx := context.Background()
 
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
-	ip, _ := s.Allocate(ctx, hw)
+	ip, _, _ := s.Allocate(ctx, hw)
 	if err := s.Release(ctx, ip, hw); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
-	ip2, _ := s.Allocate(ctx, hw)
+	ip2, _, _ := s.Allocate(ctx, hw)
 	if !ip2.Equal(net.IPv4(192, 168, 10, 100)) {
 		t.Errorf("after release, got %s; expected 192.168.10.100", ip2)
 	}
@@ -207,13 +207,13 @@ func TestConsulStoreDeclineBlocksIP(t *testing.T) {
 	ctx := context.Background()
 
 	hw1, _ := net.ParseMAC("52:54:00:11:11:11")
-	ip1, _ := s.Allocate(ctx, hw1)
+	ip1, _, _ := s.Allocate(ctx, hw1)
 	if err := s.Decline(ctx, ip1, hw1); err != nil {
 		t.Fatalf("Decline: %v", err)
 	}
 
 	hw2, _ := net.ParseMAC("52:54:00:22:22:22")
-	ip2, _ := s.Allocate(ctx, hw2)
+	ip2, _, _ := s.Allocate(ctx, hw2)
 	if ip2.Equal(ip1) {
 		t.Errorf("declined IP %s was reoffered to another client", ip1)
 	}
@@ -240,13 +240,98 @@ func TestConsulStorePoolExhausted(t *testing.T) {
 	hw2, _ := net.ParseMAC("52:54:00:00:00:02")
 	hw3, _ := net.ParseMAC("52:54:00:00:00:03")
 
-	if _, err := s.Allocate(ctx, hw1); err != nil {
+	if _, _, err := s.Allocate(ctx, hw1); err != nil {
 		t.Fatalf("hw1: %v", err)
 	}
-	if _, err := s.Allocate(ctx, hw2); err != nil {
+	if _, _, err := s.Allocate(ctx, hw2); err != nil {
 		t.Fatalf("hw2: %v", err)
 	}
-	if _, err := s.Allocate(ctx, hw3); err == nil {
+	if _, _, err := s.Allocate(ctx, hw3); err == nil {
 		t.Fatal("expected exhaustion error on 3rd Allocate")
+	}
+}
+
+// leasesIndex is the leases key's ModifyIndex: it changes with every write.
+func leasesIndex(t *testing.T, client *api.Client, prefix string) uint64 {
+	t.Helper()
+	pair, _, err := client.KV().Get(path.Join(prefix, "leases"), nil)
+	if err != nil {
+		t.Fatalf("get leases: %v", err)
+	}
+	if pair == nil {
+		t.Fatal("leases key does not exist")
+	}
+	return pair.ModifyIndex
+}
+
+func newTestStoreWithLeaseTime(t *testing.T, leaseTime string) (*ConsulStore, *api.Client, string) {
+	t.Helper()
+	client := requireConsul(t)
+	prefix := newTestPrefix(t)
+	t.Cleanup(func() { cleanupPrefix(t, client, prefix) })
+
+	cfg, err := config.Parse([]byte(`{
+  "subnet": "192.168.10.0/24",
+  "range_start": "192.168.10.100",
+  "range_end": "192.168.10.200",
+  "router": "192.168.10.1",
+  "lease_time": "` + leaseTime + `"
+}`))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	return NewConsulStore(client, prefix, config.NewHolder(cfg), discardLogger()), client, prefix
+}
+
+func TestConsulStoreAllocateWritesNothingForAFreshLease(t *testing.T) {
+	s, client, prefix := newTestStore(t)
+	ctx := context.Background()
+	hw, _ := net.ParseMAC("52:54:00:11:11:11")
+
+	ip1, expires1, err := s.Allocate(ctx, hw)
+	if err != nil {
+		t.Fatalf("first Allocate: %v", err)
+	}
+	written := leasesIndex(t, client, prefix)
+	ip2, expires2, err := s.Allocate(ctx, hw)
+	if err != nil {
+		t.Fatalf("second Allocate: %v", err)
+	}
+
+	if got := leasesIndex(t, client, prefix); got != written {
+		t.Errorf("leases key was written again: index %d, then %d", written, got)
+	}
+	if !ip2.Equal(ip1) {
+		t.Errorf("IP: got %s, want the first one, %s", ip2, ip1)
+	}
+	if !expires2.Equal(expires1) {
+		t.Errorf("expiry: got %s, want the first one, %s", expires2, expires1)
+	}
+}
+
+func TestConsulStoreAllocateRenewsALeasePastItsHalf(t *testing.T) {
+	s, client, prefix := newTestStoreWithLeaseTime(t, "2s")
+	ctx := context.Background()
+	hw, _ := net.ParseMAC("52:54:00:11:11:11")
+
+	ip1, expires1, err := s.Allocate(ctx, hw)
+	if err != nil {
+		t.Fatalf("first Allocate: %v", err)
+	}
+	written := leasesIndex(t, client, prefix)
+	time.Sleep(1100 * time.Millisecond)
+	ip2, expires2, err := s.Allocate(ctx, hw)
+	if err != nil {
+		t.Fatalf("second Allocate: %v", err)
+	}
+
+	if got := leasesIndex(t, client, prefix); got == written {
+		t.Error("leases key was not written again")
+	}
+	if !ip2.Equal(ip1) {
+		t.Errorf("IP: got %s, want the first one, %s", ip2, ip1)
+	}
+	if !expires2.After(expires1) {
+		t.Errorf("expiry: got %s, want later than the first one, %s", expires2, expires1)
 	}
 }

@@ -16,6 +16,7 @@ package dhcp
 import (
 	"context"
 	"strings"
+	"time"
 
 	"go.universe.tf/netboot/dhcp4"
 )
@@ -40,7 +41,7 @@ func (h *Handler) handleDiscover(ctx context.Context, pkt *dhcp4.Packet, intf ne
 		return nil, err
 	}
 
-	yourip, err := h.store.Allocate(ctx, pkt.HardwareAddr)
+	yourip, expiresAt, err := h.store.Allocate(ctx, pkt.HardwareAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -50,6 +51,10 @@ func (h *Handler) handleDiscover(ctx context.Context, pkt *dhcp4.Packet, intf ne
 		return nil, err
 	}
 	opts[dhcp4.OptServerIdentifier] = serverAddr
+	// The time the lease has left, not the configured lease time: a lease
+	// that is not renewed on this request expires sooner, and a client
+	// told more would keep the address after another client can get it.
+	opts[dhcp4.OptLeaseTime] = leaseTimeOption(time.Until(expiresAt))
 
 	resp := &dhcp4.Packet{
 		Type:          dhcp4.MsgOffer,
