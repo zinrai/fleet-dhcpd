@@ -88,7 +88,7 @@ JSON written to `<kv-prefix>/config`:
 | `dns` | []string | no | DNS servers offered to clients |
 | `domain_name` | string | no | Domain name offered to clients |
 | `lease_time` | string | no | Duration string, default `1h` |
-| `boot_url` | string | no | URL of the EFI binary a UEFI HTTP Boot client fetches and starts |
+| `boot_url` | string | no | URL of the EFI binary a UEFI HTTP Boot client fetches and starts, at most 127 bytes |
 | `webhook_url` | string | no | HTTP(S) URL for lease event notifications |
 
 Configuration is reloaded automatically when the Consul KV value changes.

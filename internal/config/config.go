@@ -13,6 +13,10 @@ import (
 	"time"
 )
 
+// maxBootURLLength is what the DHCP header's 128-byte file field holds
+// next to its terminating NUL. The boot URL is sent in that field.
+const maxBootURLLength = 127
+
 // raw is the on-KV JSON representation.
 type raw struct {
 	Subnet     string   `json:"subnet"`
@@ -97,6 +101,13 @@ func Parse(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("lease_time must be positive")
 		}
 		leaseTime = d
+	}
+
+	// Rejected here, not when a packet is built: a longer name overruns
+	// the file field and every answer to a booting client is malformed,
+	// which the client shows only as a boot file it could not get.
+	if len(r.BootURL) > maxBootURLLength {
+		return nil, fmt.Errorf("boot_url is %d bytes, more than the %d the DHCP file field holds", len(r.BootURL), maxBootURLLength)
 	}
 
 	if r.BootURL != "" {

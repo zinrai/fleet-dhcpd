@@ -1,6 +1,7 @@
 package config
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -80,6 +81,30 @@ func TestParseRejectsInvalidLeaseTime(t *testing.T) {
 	}`
 	if _, err := Parse([]byte(bad)); err == nil {
 		t.Fatal("expected error for invalid lease_time")
+	}
+}
+
+func configWithBootURLOfLength(n int) []byte {
+	prefix := "http://boot.example.com/"
+	bootURL := prefix + strings.Repeat("a", n-len(prefix))
+	return []byte(`{
+		"subnet": "192.168.10.0/24",
+		"range_start": "192.168.10.100",
+		"range_end": "192.168.10.200",
+		"router": "192.168.10.1",
+		"boot_url": "` + bootURL + `"
+	}`)
+}
+
+func TestParseAcceptsBootURLThatFillsTheDHCPFileField(t *testing.T) {
+	if _, err := Parse(configWithBootURLOfLength(127)); err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+}
+
+func TestParseRejectsBootURLThatOverrunsTheDHCPFileField(t *testing.T) {
+	if _, err := Parse(configWithBootURLOfLength(128)); err == nil {
+		t.Fatal("expected error for a boot_url of 128 bytes")
 	}
 }
 
