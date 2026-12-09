@@ -8,25 +8,30 @@
 //
 // This file is adapted from
 // https://github.com/cybozu-go/sabakan (sabakan/dhcpd/discover.go).
-// The UEFI HTTP Boot detection branch has been removed; only iPXE
-// detection (Option 77 User Class) is retained.
+// The iPXE detection branch (Option 77 User Class) has been removed;
+// only UEFI HTTP Boot detection (Option 60 Vendor Class) is retained.
 
 package dhcp
 
 import (
 	"context"
+	"strings"
 
 	"go.universe.tf/netboot/dhcp4"
 )
 
-// isIPXEBoot reports whether the request is from an iPXE client.
-// RFC 3004 Option 77 (User Class) carries the string "iPXE".
-func isIPXEBoot(pkt *dhcp4.Packet) bool {
-	ucls, err := pkt.Options.String(77)
+// httpClientClass is the Vendor Class Identifier (Option 60) of UEFI HTTP
+// Boot. The firmware sends it with a suffix, "HTTPClient:Arch:00016:...".
+const httpClientClass = "HTTPClient"
+
+// A prefix match, not an exact one: the architecture and UNDI version
+// that follow differ per machine, and the answer does not depend on them.
+func isHTTPBoot(pkt *dhcp4.Packet) bool {
+	vcls, err := pkt.Options.String(dhcp4.OptVendorIdentifier)
 	if err != nil {
 		return false
 	}
-	return ucls == "iPXE"
+	return strings.HasPrefix(vcls, httpClientClass)
 }
 
 func (h *Handler) handleDiscover(ctx context.Context, pkt *dhcp4.Packet, intf netIface) (*dhcp4.Packet, error) {
@@ -57,17 +62,23 @@ func (h *Handler) handleDiscover(ctx context.Context, pkt *dhcp4.Packet, intf ne
 		Options:       opts,
 	}
 
-	if isIPXEBoot(pkt) {
-		cfg := h.config.Get()
-		if cfg != nil && cfg.BootURL != "" {
-			h.log.Info("iPXE client; setting boot URL",
-				"chaddr", pkt.HardwareAddr.String(),
-				"yiaddr", yourip.String(),
-				"boot_url", cfg.BootURL,
-			)
-			resp.BootFilename = cfg.BootURL
-		}
+	if !isHTTPBoot(pkt) {
+		return resp, nil
 	}
+	cfg := h.config.Get()
+	if cfg == nil || cfg.BootURL == "" {
+		return resp, nil
+	}
+
+	h.log.Info("HTTP Boot client; setting boot URL",
+		"chaddr", pkt.HardwareAddr.String(),
+		"yiaddr", yourip.String(),
+		"boot_url", cfg.BootURL,
+	)
+	resp.BootFilename = cfg.BootURL
+	// Not the URL alone: the firmware takes an offer for an HTTP Boot one
+	// only when it carries this class back, and ignores it otherwise.
+	opts[dhcp4.OptVendorIdentifier] = []byte(httpClientClass)
 
 	return resp, nil
 }

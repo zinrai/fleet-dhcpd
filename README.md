@@ -1,8 +1,8 @@
 # fleet-dhcpd
 
-An HA DHCP server for iPXE-based physical server provisioning. Multiple
-instances share lease state through Consul KV, so any single instance
-can be restarted without service interruption.
+An HA DHCP server for physical server provisioning over UEFI HTTP Boot.
+Multiple instances share lease state through Consul KV, so any single
+instance can be restarted without service interruption.
 
 The motivation was to have a production DHCP server that can be
 restarted at any time. The architecture of sabakan fit this requirement,
@@ -42,8 +42,9 @@ flowchart LR
 ## Scope
 
 - DHCPv4 message handling: DISCOVER, REQUEST, DECLINE, RELEASE, INFORM
-- iPXE client detection (Option 77 User Class)
-- BootFilename in the DHCP response pointing to a configured URL
+- UEFI HTTP Boot client detection (Option 60 Vendor Class `HTTPClient`)
+- For such a client, the configured URL as BootFilename, and the Vendor
+  Class `HTTPClient` the firmware requires in the answer
 - Shared lease state in Consul KV with CAS-based concurrency control
 - Configuration in Consul KV, read on startup and watched for changes
 - Optional webhook notification on lease state changes
@@ -87,7 +88,7 @@ JSON written to `<kv-prefix>/config`:
 | `dns` | []string | no | DNS servers offered to clients |
 | `domain_name` | string | no | Domain name offered to clients |
 | `lease_time` | string | no | Duration string, default `1h` |
-| `boot_url` | string | no | iPXE boot URL returned in BootFilename |
+| `boot_url` | string | no | URL of the EFI binary a UEFI HTTP Boot client fetches and starts |
 | `webhook_url` | string | no | HTTP(S) URL for lease event notifications |
 
 Configuration is reloaded automatically when the Consul KV value changes.
