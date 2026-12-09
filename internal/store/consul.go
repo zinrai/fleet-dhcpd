@@ -79,18 +79,16 @@ type ConsulStore struct {
 	leasesKey string
 	config    *config.Holder
 	log       *slog.Logger
-	observer  LeaseObserver
 }
 
 // NewConsulStore returns a ConsulStore that uses the given Consul client
-// and KV prefix. observer may be nil to disable notifications.
-func NewConsulStore(client *api.Client, kvPrefix string, cfg *config.Holder, log *slog.Logger, observer LeaseObserver) *ConsulStore {
+// and KV prefix.
+func NewConsulStore(client *api.Client, kvPrefix string, cfg *config.Holder, log *slog.Logger) *ConsulStore {
 	return &ConsulStore{
 		client:    client,
 		leasesKey: path.Join(kvPrefix, "leases"),
 		config:    cfg,
 		log:       log,
-		observer:  observer,
 	}
 }
 
@@ -168,10 +166,9 @@ func (s *ConsulStore) Allocate(ctx context.Context, hwaddr net.HardwareAddr) (ne
 			}
 		}
 
-		expiresAt := now.Add(cfg.LeaseTime)
 		ls[key] = leaseRecord{
 			IP:        chosen.String(),
-			ExpiresAt: expiresAt,
+			ExpiresAt: now.Add(cfg.LeaseTime),
 		}
 
 		ok, err := s.writeLeasesCAS(ctx, ls, idx)
@@ -179,7 +176,6 @@ func (s *ConsulStore) Allocate(ctx context.Context, hwaddr net.HardwareAddr) (ne
 			return nil, err
 		}
 		if ok {
-			s.notify(EventOffer, chosen, hwaddr, expiresAt)
 			return chosen, nil
 		}
 		s.log.Debug("CAS retry on Allocate", "attempt", attempt+1, "chaddr", key)
@@ -218,7 +214,6 @@ func (s *ConsulStore) Renew(ctx context.Context, ip net.IP, hwaddr net.HardwareA
 			return err
 		}
 		if ok {
-			s.notify(EventAck, ip, hwaddr, existing.ExpiresAt)
 			return nil
 		}
 		s.log.Debug("CAS retry on Renew", "attempt", attempt+1, "chaddr", key)
@@ -251,7 +246,6 @@ func (s *ConsulStore) Release(ctx context.Context, ip net.IP, hwaddr net.Hardwar
 			return err
 		}
 		if ok {
-			s.notify(EventRelease, ip, hwaddr, time.Time{})
 			return nil
 		}
 		s.log.Debug("CAS retry on Release", "attempt", attempt+1, "chaddr", key)
@@ -282,26 +276,9 @@ func (s *ConsulStore) Decline(ctx context.Context, ip net.IP, hwaddr net.Hardwar
 			return err
 		}
 		if ok {
-			s.notify(EventDecline, ip, hwaddr, time.Time{})
 			return nil
 		}
 		s.log.Debug("CAS retry on Decline", "attempt", attempt+1, "chaddr", key)
 	}
 	return fmt.Errorf("CAS retries exhausted on Decline")
-}
-
-// notify dispatches a lease event to the observer if one is configured.
-// Called only after a successful CAS, so each lease change is notified
-// exactly once across the cluster.
-func (s *ConsulStore) notify(typ EventType, ip net.IP, hwaddr net.HardwareAddr, expiresAt time.Time) {
-	if s.observer == nil {
-		return
-	}
-	s.observer.OnLeaseChange(LeaseEvent{
-		Type:      typ,
-		IP:        ip,
-		MAC:       hwaddr,
-		ExpiresAt: expiresAt,
-		Timestamp: time.Now().UTC(),
-	})
 }

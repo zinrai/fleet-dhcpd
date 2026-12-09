@@ -47,7 +47,6 @@ flowchart LR
   Class `HTTPClient` the firmware requires in the answer
 - Shared lease state in Consul KV with CAS-based concurrency control
 - Configuration in Consul KV, read on startup and watched for changes
-- Optional webhook notification on lease state changes
 
 ## Bootstrap
 
@@ -89,29 +88,10 @@ JSON written to `<kv-prefix>/config`:
 | `domain_name` | string | no | Domain name offered to clients |
 | `lease_time` | string | no | Duration string, default `1h` |
 | `boot_url` | string | no | URL of the EFI binary a UEFI HTTP Boot client fetches and starts, at most 127 bytes |
-| `webhook_url` | string | no | HTTP(S) URL for lease event notifications |
 
 Configuration is reloaded automatically when the Consul KV value changes.
 Invalid updates are logged and ignored; the previous valid configuration
 continues in effect.
-
-## Webhook payload
-
-If `webhook_url` is configured, the bundled webhook observer POSTs the
-following JSON on every lease change:
-
-    {
-      "type": "offer" | "ack" | "release" | "decline",
-      "ip": "192.168.10.123",
-      "mac": "52:54:00:aa:bb:cc",
-      "expires_at": "2026-05-11T13:00:00Z",
-      "timestamp": "2026-05-11T12:00:00Z"
-    }
-
-Delivery is best-effort and asynchronous; failures are logged and
-discarded. In an HA deployment, each lease change is notified exactly
-once across the cluster (the instance whose CAS succeeded sends the
-event).
 
 ## Operations
 

@@ -17,7 +17,6 @@ import (
 	"github.com/zinrai/fleet-dhcpd/internal/config"
 	"github.com/zinrai/fleet-dhcpd/internal/dhcp"
 	"github.com/zinrai/fleet-dhcpd/internal/store"
-	"github.com/zinrai/fleet-dhcpd/internal/webhook"
 )
 
 func main() {
@@ -77,16 +76,7 @@ func run() error {
 		"boot_url", cfg.BootURL,
 	)
 
-	// If no webhook URL is configured, pass a nil LeaseObserver so the
-	// store skips notification entirely. The Notifier itself would also
-	// no-op on an empty URL, but a nil observer makes the absence of
-	// the webhook explicit in the type system, matching the LeaseObserver
-	// contract documented in internal/store/store.go.
-	var observer store.LeaseObserver
-	if cfg.WebhookURL != "" {
-		observer = webhook.New(cfg.WebhookURL, log)
-	}
-	consulStore := store.NewConsulStore(consulClient, *kvPrefix, holder, log, observer)
+	consulStore := store.NewConsulStore(consulClient, *kvPrefix, holder, log)
 	handler := dhcp.NewHandler(consulStore, holder, log)
 
 	conn, err := dhcp4.NewConn(*listenAddr)

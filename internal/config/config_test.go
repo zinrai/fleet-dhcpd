@@ -14,8 +14,7 @@ const validConfigJSON = `{
   "dns": ["1.1.1.1", "8.8.8.8"],
   "domain_name": "lab.local",
   "lease_time": "1h",
-  "boot_url": "http://boot.example.com/ipxe",
-  "webhook_url": ""
+  "boot_url": "http://boot.example.com/ipxe"
 }`
 
 func TestParseValid(t *testing.T) {
@@ -105,19 +104,6 @@ func TestParseAcceptsBootURLThatFillsTheDHCPFileField(t *testing.T) {
 func TestParseRejectsBootURLThatOverrunsTheDHCPFileField(t *testing.T) {
 	if _, err := Parse(configWithBootURLOfLength(128)); err == nil {
 		t.Fatal("expected error for a boot_url of 128 bytes")
-	}
-}
-
-func TestParseRejectsInvalidWebhookScheme(t *testing.T) {
-	bad := `{
-		"subnet": "192.168.10.0/24",
-		"range_start": "192.168.10.100",
-		"range_end": "192.168.10.200",
-		"router": "192.168.10.1",
-		"webhook_url": "ftp://example.com/hook"
-	}`
-	if _, err := Parse([]byte(bad)); err == nil {
-		t.Fatal("expected error for non-http(s) webhook scheme")
 	}
 }
 

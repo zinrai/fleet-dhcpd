@@ -78,7 +78,7 @@ func newTestStore(t *testing.T) (*ConsulStore, *api.Client, string) {
 		t.Fatalf("Parse: %v", err)
 	}
 	holder := config.NewHolder(cfg)
-	s := NewConsulStore(client, prefix, holder, discardLogger(), nil)
+	s := NewConsulStore(client, prefix, holder, discardLogger())
 	return s, client, prefix
 }
 
@@ -104,8 +104,8 @@ func TestConsulStoreAllocateStickyAcrossClients(t *testing.T) {
 	cfg, _ := config.Parse([]byte(testConfigJSON))
 	holder := config.NewHolder(cfg)
 
-	s1 := NewConsulStore(client, prefix, holder, discardLogger(), nil)
-	s2 := NewConsulStore(client, prefix, holder, discardLogger(), nil)
+	s1 := NewConsulStore(client, prefix, holder, discardLogger())
+	s2 := NewConsulStore(client, prefix, holder, discardLogger())
 	ctx := context.Background()
 
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
@@ -233,7 +233,7 @@ func TestConsulStorePoolExhausted(t *testing.T) {
 	}`
 	cfg, _ := config.Parse([]byte(tinyConfig))
 	holder := config.NewHolder(cfg)
-	s := NewConsulStore(client, prefix, holder, discardLogger(), nil)
+	s := NewConsulStore(client, prefix, holder, discardLogger())
 	ctx := context.Background()
 
 	hw1, _ := net.ParseMAC("52:54:00:00:00:01")
@@ -248,64 +248,5 @@ func TestConsulStorePoolExhausted(t *testing.T) {
 	}
 	if _, err := s.Allocate(ctx, hw3); err == nil {
 		t.Fatal("expected exhaustion error on 3rd Allocate")
-	}
-}
-
-// captureObserver collects LeaseEvents for inspection.
-type captureObserver struct {
-	mu     sync.Mutex
-	events []LeaseEvent
-}
-
-func (c *captureObserver) OnLeaseChange(ev LeaseEvent) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.events = append(c.events, ev)
-}
-
-func (c *captureObserver) snapshot() []LeaseEvent {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make([]LeaseEvent, len(c.events))
-	copy(out, c.events)
-	return out
-}
-
-func TestConsulStoreObserverReceivesEvents(t *testing.T) {
-	client := requireConsul(t)
-	prefix := newTestPrefix(t)
-	t.Cleanup(func() { cleanupPrefix(t, client, prefix) })
-
-	cfg, _ := config.Parse([]byte(testConfigJSON))
-	holder := config.NewHolder(cfg)
-	obs := &captureObserver{}
-	s := NewConsulStore(client, prefix, holder, discardLogger(), obs)
-	ctx := context.Background()
-
-	hw, _ := net.ParseMAC("52:54:00:11:11:11")
-	ip, _ := s.Allocate(ctx, hw)
-	s.Renew(ctx, ip, hw)
-	s.Release(ctx, ip, hw)
-
-	events := obs.snapshot()
-	if len(events) != 3 {
-		t.Fatalf("got %d events, want 3", len(events))
-	}
-	wantTypes := []EventType{EventOffer, EventAck, EventRelease}
-	for i, want := range wantTypes {
-		if events[i].Type != want {
-			t.Errorf("event[%d] type: got %q, want %q", i, events[i].Type, want)
-		}
-	}
-}
-
-func TestConsulStoreNilObserverIsNoOp(t *testing.T) {
-	s, _, _ := newTestStore(t)
-	ctx := context.Background()
-
-	// observer is nil; must not panic.
-	hw, _ := net.ParseMAC("52:54:00:11:11:11")
-	if _, err := s.Allocate(ctx, hw); err != nil {
-		t.Fatalf("Allocate: %v", err)
 	}
 }

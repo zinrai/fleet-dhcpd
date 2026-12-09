@@ -27,7 +27,6 @@ type raw struct {
 	DomainName string   `json:"domain_name"`
 	LeaseTime  string   `json:"lease_time"`
 	BootURL    string   `json:"boot_url"`
-	WebhookURL string   `json:"webhook_url"`
 }
 
 // Config is the validated runtime configuration.
@@ -40,7 +39,6 @@ type Config struct {
 	DomainName string
 	LeaseTime  time.Duration
 	BootURL    string
-	WebhookURL string
 }
 
 // Parse validates JSON bytes and returns a runtime Config.
@@ -116,19 +114,6 @@ func Parse(data []byte) (*Config, error) {
 		}
 	}
 
-	if r.WebhookURL != "" {
-		u, err := url.Parse(r.WebhookURL)
-		if err != nil {
-			return nil, fmt.Errorf("invalid webhook_url: %w", err)
-		}
-		if u.Scheme != "http" && u.Scheme != "https" {
-			return nil, fmt.Errorf("webhook_url scheme must be http or https")
-		}
-		if u.Host == "" {
-			return nil, fmt.Errorf("webhook_url must have a host")
-		}
-	}
-
 	return &Config{
 		Subnet:     subnet,
 		RangeStart: rangeStart,
@@ -138,7 +123,6 @@ func Parse(data []byte) (*Config, error) {
 		DomainName: r.DomainName,
 		LeaseTime:  leaseTime,
 		BootURL:    r.BootURL,
-		WebhookURL: r.WebhookURL,
 	}, nil
 }
 
