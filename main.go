@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -26,10 +25,10 @@ func main() {
 	}
 }
 
+const dhcpListenAddr = "0.0.0.0:67"
+
 func run() error {
 	kvPrefix := flag.String("kv-prefix", "", "Consul KV prefix containing config and leases (required)")
-	ifname := flag.String("interface", "", "network interface to listen on (required)")
-	listenAddr := flag.String("listen", "0.0.0.0:67", "address to bind for DHCP")
 	showVersion := flag.Bool("version", false, "Print version information and exit")
 	flag.Parse()
 
@@ -41,17 +40,8 @@ func run() error {
 	if *kvPrefix == "" {
 		return fmt.Errorf("-kv-prefix is required")
 	}
-	if *ifname == "" {
-		return fmt.Errorf("-interface is required")
-	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
-	intf, err := net.InterfaceByName(*ifname)
-	if err != nil {
-		return fmt.Errorf("interface %q: %w", *ifname, err)
-	}
-	log.Info("interface bound", "name", intf.Name, "index", intf.Index)
 
 	consulClient, err := api.NewClient(api.DefaultConfig())
 	if err != nil {
@@ -77,9 +67,12 @@ func run() error {
 	consulStore := store.NewConsulStore(consulClient, *kvPrefix, log)
 	handler := dhcp.NewHandler(consulStore, holder, log)
 
-	conn, err := dhcp4.NewConn(*listenAddr)
+	// Every address, not one chosen by a flag: a DHCP request is broadcast,
+	// to no address of the server's, so an address cannot select which
+	// requests arrive. The configured subnets select which are answered.
+	conn, err := dhcp4.NewConn(dhcpListenAddr)
 	if err != nil {
-		return fmt.Errorf("DHCP listen on %s: %w", *listenAddr, err)
+		return fmt.Errorf("DHCP listen on %s: %w", dhcpListenAddr, err)
 	}
 	server := dhcp.NewServer(handler, conn, log)
 

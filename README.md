@@ -65,22 +65,24 @@ schema.
 
 ## Run
 
-    sudo fleet-dhcpd -kv-prefix fleet-dhcpd/clusters/provisioning -interface eno1
+    sudo fleet-dhcpd -kv-prefix fleet-dhcpd/clusters/provisioning
+
+`-kv-prefix` is the Consul KV prefix that holds the `config` key and the
+leases. It is required, and the only setting on the command line.
 
 Required capabilities: `CAP_NET_BIND_SERVICE` (UDP port 67) and
 `CAP_NET_RAW` (raw socket for DHCP packet I/O).
 
+fleet-dhcpd listens on UDP port 67 of every address the host has. A DHCP
+request is broadcast, to no address of the server's, so there is no
+address to listen on that would select the requests. Which requests are
+answered is decided by the configured subnets (see
+[Subnets and relays](#subnets-and-relays)); where a request must not come
+from at all, such as an interface facing outside, drop it with a firewall.
+
 Consul connection follows standard Consul environment variables:
 `CONSUL_HTTP_ADDR`, `CONSUL_HTTP_TOKEN`, etc. Defaults to
 `localhost:8500`.
-
-## Flags
-
-| Flag | Required | Description |
-|---|---|---|
-| `-kv-prefix` | yes | Consul KV prefix containing `config` and `leases` keys |
-| `-interface` | yes | Network interface to listen on |
-| `-listen` | no | Address to bind for DHCP, default `0.0.0.0:67` |
 
 ## Configuration schema
 
