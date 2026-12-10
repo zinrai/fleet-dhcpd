@@ -35,21 +35,19 @@ func isHTTPBoot(pkt *dhcp4.Packet) bool {
 	return strings.HasPrefix(vcls, httpClientClass)
 }
 
-func (h *Handler) handleDiscover(ctx context.Context, pkt *dhcp4.Packet, intf netIface) (*dhcp4.Packet, error) {
-	serverAddr, err := getIPv4AddrForInterface(intf)
+func (h *Handler) handleDiscover(ctx context.Context, req *request) (*dhcp4.Packet, error) {
+	pkt := req.pkt
+	serverAddr, err := getIPv4AddrForInterface(req.intf)
 	if err != nil {
 		return nil, err
 	}
 
-	yourip, expiresAt, err := h.store.Allocate(ctx, pkt.HardwareAddr)
+	yourip, expiresAt, err := h.store.Allocate(ctx, req.scope, pkt.HardwareAddr)
 	if err != nil {
 		return nil, err
 	}
 
-	opts, err := h.makeOptions()
-	if err != nil {
-		return nil, err
-	}
+	opts := req.makeOptions()
 	opts[dhcp4.OptServerIdentifier] = serverAddr
 	// The time the lease has left, not the configured lease time: a lease
 	// that is not renewed on this request expires sooner, and a client
@@ -70,8 +68,8 @@ func (h *Handler) handleDiscover(ctx context.Context, pkt *dhcp4.Packet, intf ne
 	if !isHTTPBoot(pkt) {
 		return resp, nil
 	}
-	cfg := h.config.Get()
-	if cfg == nil || cfg.BootURL == "" {
+	cfg := req.cfg
+	if cfg.BootURL == "" {
 		return resp, nil
 	}
 

@@ -17,15 +17,23 @@ import (
 	"github.com/zinrai/fleet-dhcpd/internal/config"
 )
 
-const testConfigJSON = `{
-  "subnet": "192.168.10.0/24",
-  "range_start": "192.168.10.100",
-  "range_end": "192.168.10.200",
-  "router": "192.168.10.1",
-  "dns": ["1.1.1.1", "8.8.8.8"],
-  "domain_name": "lab.local",
-  "lease_time": "1h"
-}`
+// scopeOf is a scope of the /24 around rangeStart, as the handler would
+// pass it.
+func scopeOf(rangeStart, rangeEnd string, leaseTime time.Duration) Scope {
+	start := net.ParseIP(rangeStart).To4()
+	network := &net.IPNet{IP: start.Mask(net.CIDRMask(24, 32)), Mask: net.CIDRMask(24, 32)}
+	return Scope{
+		Subnet: &config.Subnet{
+			Net:        network,
+			RangeStart: start,
+			RangeEnd:   net.ParseIP(rangeEnd).To4(),
+		},
+		LeaseTime: leaseTime,
+	}
+}
+
+// The scope most tests work in: 192.168.10.0/24 with an hour's lease.
+var scope = scopeOf("192.168.10.100", "192.168.10.200", time.Hour)
 
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -73,13 +81,7 @@ func newTestStore(t *testing.T) (*ConsulStore, *api.Client, string) {
 	prefix := newTestPrefix(t)
 	t.Cleanup(func() { cleanupPrefix(t, client, prefix) })
 
-	cfg, err := config.Parse([]byte(testConfigJSON))
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	holder := config.NewHolder(cfg)
-	s := NewConsulStore(client, prefix, holder, discardLogger())
-	return s, client, prefix
+	return NewConsulStore(client, prefix, discardLogger()), client, prefix
 }
 
 func TestConsulStoreAllocate(t *testing.T) {
@@ -87,7 +89,7 @@ func TestConsulStoreAllocate(t *testing.T) {
 	ctx := context.Background()
 
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
-	ip, _, err := s.Allocate(ctx, hw)
+	ip, _, err := s.Allocate(ctx, scope, hw)
 	if err != nil {
 		t.Fatalf("Allocate: %v", err)
 	}
@@ -101,19 +103,16 @@ func TestConsulStoreAllocateStickyAcrossClients(t *testing.T) {
 	prefix := newTestPrefix(t)
 	t.Cleanup(func() { cleanupPrefix(t, client, prefix) })
 
-	cfg, _ := config.Parse([]byte(testConfigJSON))
-	holder := config.NewHolder(cfg)
-
-	s1 := NewConsulStore(client, prefix, holder, discardLogger())
-	s2 := NewConsulStore(client, prefix, holder, discardLogger())
+	s1 := NewConsulStore(client, prefix, discardLogger())
+	s2 := NewConsulStore(client, prefix, discardLogger())
 	ctx := context.Background()
 
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
-	ip1, _, err := s1.Allocate(ctx, hw)
+	ip1, _, err := s1.Allocate(ctx, scope, hw)
 	if err != nil {
 		t.Fatalf("s1.Allocate: %v", err)
 	}
-	ip2, _, err := s2.Allocate(ctx, hw)
+	ip2, _, err := s2.Allocate(ctx, scope, hw)
 	if err != nil {
 		t.Fatalf("s2.Allocate: %v", err)
 	}
@@ -136,7 +135,7 @@ func TestConsulStoreConcurrentAllocate(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			hw := net.HardwareAddr{0x52, 0x54, 0x00, 0x00, 0x00, byte(i)}
-			results[i], _, errs[i] = s.Allocate(ctx, hw)
+			results[i], _, errs[i] = s.Allocate(ctx, scope, hw)
 		}(i)
 	}
 	wg.Wait()
@@ -166,9 +165,9 @@ func TestConsulStoreRenew(t *testing.T) {
 	ctx := context.Background()
 
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
-	ip, _, _ := s.Allocate(ctx, hw)
+	ip, _, _ := s.Allocate(ctx, scope, hw)
 
-	if err := s.Renew(ctx, ip, hw); err != nil {
+	if err := s.Renew(ctx, scope, ip, hw); err != nil {
 		t.Errorf("Renew: %v", err)
 	}
 }
@@ -178,10 +177,10 @@ func TestConsulStoreRenewMismatchFails(t *testing.T) {
 	ctx := context.Background()
 
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
-	s.Allocate(ctx, hw)
+	s.Allocate(ctx, scope, hw)
 
 	wrong := net.IPv4(192, 168, 10, 250)
-	if err := s.Renew(ctx, wrong, hw); err == nil {
+	if err := s.Renew(ctx, scope, wrong, hw); err == nil {
 		t.Error("expected error on IP mismatch")
 	}
 }
@@ -191,12 +190,12 @@ func TestConsulStoreRelease(t *testing.T) {
 	ctx := context.Background()
 
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
-	ip, _, _ := s.Allocate(ctx, hw)
-	if err := s.Release(ctx, ip, hw); err != nil {
+	ip, _, _ := s.Allocate(ctx, scope, hw)
+	if err := s.Release(ctx, scope, ip, hw); err != nil {
 		t.Fatalf("Release: %v", err)
 	}
 
-	ip2, _, _ := s.Allocate(ctx, hw)
+	ip2, _, _ := s.Allocate(ctx, scope, hw)
 	if !ip2.Equal(net.IPv4(192, 168, 10, 100)) {
 		t.Errorf("after release, got %s; expected 192.168.10.100", ip2)
 	}
@@ -207,54 +206,43 @@ func TestConsulStoreDeclineBlocksIP(t *testing.T) {
 	ctx := context.Background()
 
 	hw1, _ := net.ParseMAC("52:54:00:11:11:11")
-	ip1, _, _ := s.Allocate(ctx, hw1)
-	if err := s.Decline(ctx, ip1, hw1); err != nil {
+	ip1, _, _ := s.Allocate(ctx, scope, hw1)
+	if err := s.Decline(ctx, scope, ip1, hw1); err != nil {
 		t.Fatalf("Decline: %v", err)
 	}
 
 	hw2, _ := net.ParseMAC("52:54:00:22:22:22")
-	ip2, _, _ := s.Allocate(ctx, hw2)
+	ip2, _, _ := s.Allocate(ctx, scope, hw2)
 	if ip2.Equal(ip1) {
 		t.Errorf("declined IP %s was reoffered to another client", ip1)
 	}
 }
 
 func TestConsulStorePoolExhausted(t *testing.T) {
-	client := requireConsul(t)
-	prefix := newTestPrefix(t)
-	t.Cleanup(func() { cleanupPrefix(t, client, prefix) })
-
-	tinyConfig := `{
-		"subnet": "192.168.10.0/24",
-		"range_start": "192.168.10.100",
-		"range_end": "192.168.10.101",
-		"router": "192.168.10.1",
-		"lease_time": "1h"
-	}`
-	cfg, _ := config.Parse([]byte(tinyConfig))
-	holder := config.NewHolder(cfg)
-	s := NewConsulStore(client, prefix, holder, discardLogger())
+	s, _, _ := newTestStore(t)
+	scope := scopeOf("192.168.10.100", "192.168.10.101", time.Hour)
 	ctx := context.Background()
 
 	hw1, _ := net.ParseMAC("52:54:00:00:00:01")
 	hw2, _ := net.ParseMAC("52:54:00:00:00:02")
 	hw3, _ := net.ParseMAC("52:54:00:00:00:03")
 
-	if _, _, err := s.Allocate(ctx, hw1); err != nil {
+	if _, _, err := s.Allocate(ctx, scope, hw1); err != nil {
 		t.Fatalf("hw1: %v", err)
 	}
-	if _, _, err := s.Allocate(ctx, hw2); err != nil {
+	if _, _, err := s.Allocate(ctx, scope, hw2); err != nil {
 		t.Fatalf("hw2: %v", err)
 	}
-	if _, _, err := s.Allocate(ctx, hw3); err == nil {
+	if _, _, err := s.Allocate(ctx, scope, hw3); err == nil {
 		t.Fatal("expected exhaustion error on 3rd Allocate")
 	}
 }
 
-// leasesIndex is the leases key's ModifyIndex: it changes with every write.
-func leasesIndex(t *testing.T, client *api.Client, prefix string) uint64 {
+// leasesIndex is the ModifyIndex of the scope's leases key: it changes with
+// every write.
+func leasesIndex(t *testing.T, client *api.Client, prefix string, scope Scope) uint64 {
 	t.Helper()
-	pair, _, err := client.KV().Get(path.Join(prefix, "leases"), nil)
+	pair, _, err := client.KV().Get(path.Join(prefix, "leases", scope.Subnet.Key()), nil)
 	if err != nil {
 		t.Fatalf("get leases: %v", err)
 	}
@@ -264,41 +252,22 @@ func leasesIndex(t *testing.T, client *api.Client, prefix string) uint64 {
 	return pair.ModifyIndex
 }
 
-func newTestStoreWithLeaseTime(t *testing.T, leaseTime string) (*ConsulStore, *api.Client, string) {
-	t.Helper()
-	client := requireConsul(t)
-	prefix := newTestPrefix(t)
-	t.Cleanup(func() { cleanupPrefix(t, client, prefix) })
-
-	cfg, err := config.Parse([]byte(`{
-  "subnet": "192.168.10.0/24",
-  "range_start": "192.168.10.100",
-  "range_end": "192.168.10.200",
-  "router": "192.168.10.1",
-  "lease_time": "` + leaseTime + `"
-}`))
-	if err != nil {
-		t.Fatalf("Parse: %v", err)
-	}
-	return NewConsulStore(client, prefix, config.NewHolder(cfg), discardLogger()), client, prefix
-}
-
 func TestConsulStoreAllocateWritesNothingForAFreshLease(t *testing.T) {
 	s, client, prefix := newTestStore(t)
 	ctx := context.Background()
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
 
-	ip1, expires1, err := s.Allocate(ctx, hw)
+	ip1, expires1, err := s.Allocate(ctx, scope, hw)
 	if err != nil {
 		t.Fatalf("first Allocate: %v", err)
 	}
-	written := leasesIndex(t, client, prefix)
-	ip2, expires2, err := s.Allocate(ctx, hw)
+	written := leasesIndex(t, client, prefix, scope)
+	ip2, expires2, err := s.Allocate(ctx, scope, hw)
 	if err != nil {
 		t.Fatalf("second Allocate: %v", err)
 	}
 
-	if got := leasesIndex(t, client, prefix); got != written {
+	if got := leasesIndex(t, client, prefix, scope); got != written {
 		t.Errorf("leases key was written again: index %d, then %d", written, got)
 	}
 	if !ip2.Equal(ip1) {
@@ -310,22 +279,23 @@ func TestConsulStoreAllocateWritesNothingForAFreshLease(t *testing.T) {
 }
 
 func TestConsulStoreAllocateRenewsALeasePastItsHalf(t *testing.T) {
-	s, client, prefix := newTestStoreWithLeaseTime(t, "2s")
+	s, client, prefix := newTestStore(t)
+	scope := scopeOf("192.168.10.100", "192.168.10.200", 2*time.Second)
 	ctx := context.Background()
 	hw, _ := net.ParseMAC("52:54:00:11:11:11")
 
-	ip1, expires1, err := s.Allocate(ctx, hw)
+	ip1, expires1, err := s.Allocate(ctx, scope, hw)
 	if err != nil {
 		t.Fatalf("first Allocate: %v", err)
 	}
-	written := leasesIndex(t, client, prefix)
+	written := leasesIndex(t, client, prefix, scope)
 	time.Sleep(1100 * time.Millisecond)
-	ip2, expires2, err := s.Allocate(ctx, hw)
+	ip2, expires2, err := s.Allocate(ctx, scope, hw)
 	if err != nil {
 		t.Fatalf("second Allocate: %v", err)
 	}
 
-	if got := leasesIndex(t, client, prefix); got == written {
+	if got := leasesIndex(t, client, prefix, scope); got == written {
 		t.Error("leases key was not written again")
 	}
 	if !ip2.Equal(ip1) {
@@ -333,5 +303,60 @@ func TestConsulStoreAllocateRenewsALeasePastItsHalf(t *testing.T) {
 	}
 	if !expires2.After(expires1) {
 		t.Errorf("expiry: got %s, want later than the first one, %s", expires2, expires1)
+	}
+}
+
+// Two subnets whose ranges are the same host numbers, so that a store
+// mixing them up would be seen to.
+var (
+	subnetA = scopeOf("192.168.10.100", "192.168.10.101", time.Hour)
+	subnetB = scopeOf("192.168.20.100", "192.168.20.101", time.Hour)
+)
+
+func mustAllocate(t *testing.T, s *ConsulStore, scope Scope, mac string) net.IP {
+	t.Helper()
+	hw, err := net.ParseMAC(mac)
+	if err != nil {
+		t.Fatalf("ParseMAC: %v", err)
+	}
+	ip, _, err := s.Allocate(context.Background(), scope, hw)
+	if err != nil {
+		t.Fatalf("Allocate for %s in %s: %v", mac, scope.Subnet.Net, err)
+	}
+	return ip
+}
+
+func TestConsulStoreLeasesAnAddressOfTheSubnetAskedFor(t *testing.T) {
+	s, _, _ := newTestStore(t)
+
+	a := mustAllocate(t, s, subnetA, "52:54:00:00:00:01")
+	b := mustAllocate(t, s, subnetB, "52:54:00:00:00:02")
+
+	if !a.Equal(net.IPv4(192, 168, 10, 100)) {
+		t.Errorf("first subnet: got %s, want 192.168.10.100", a)
+	}
+	if !b.Equal(net.IPv4(192, 168, 20, 100)) {
+		t.Errorf("second subnet: got %s, want 192.168.20.100", b)
+	}
+}
+
+// Each subnet has two addresses. Filling one must leave the other's free.
+func TestConsulStoreAFullSubnetLeavesAnotherItsAddresses(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	mustAllocate(t, s, subnetA, "52:54:00:00:00:01")
+	mustAllocate(t, s, subnetA, "52:54:00:00:00:02")
+
+	mustAllocate(t, s, subnetB, "52:54:00:00:00:03")
+	mustAllocate(t, s, subnetB, "52:54:00:00:00:04")
+}
+
+func TestConsulStoreAClientSeenInAnotherSubnetIsLeasedAnAddressThere(t *testing.T) {
+	s, _, _ := newTestStore(t)
+	mustAllocate(t, s, subnetA, "52:54:00:00:00:01")
+
+	moved := mustAllocate(t, s, subnetB, "52:54:00:00:00:01")
+
+	if !moved.Equal(net.IPv4(192, 168, 20, 100)) {
+		t.Errorf("got %s, want 192.168.20.100", moved)
 	}
 }

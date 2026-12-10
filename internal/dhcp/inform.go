@@ -17,16 +17,14 @@ import (
 	"go.universe.tf/netboot/dhcp4"
 )
 
-func (h *Handler) handleInform(ctx context.Context, pkt *dhcp4.Packet, intf netIface) (*dhcp4.Packet, error) {
-	serverAddr, err := getIPv4AddrForInterface(intf)
+func (h *Handler) handleInform(ctx context.Context, req *request) (*dhcp4.Packet, error) {
+	pkt := req.pkt
+	serverAddr, err := getIPv4AddrForInterface(req.intf)
 	if err != nil {
 		return nil, err
 	}
 
-	opts, err := h.makeOptions()
-	if err != nil {
-		return nil, err
-	}
+	opts := req.makeOptions()
 	delete(opts, dhcp4.OptLeaseTime)
 	opts[dhcp4.OptServerIdentifier] = serverAddr
 

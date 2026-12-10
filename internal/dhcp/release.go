@@ -17,8 +17,9 @@ import (
 	"go.universe.tf/netboot/dhcp4"
 )
 
-func (h *Handler) handleRelease(ctx context.Context, pkt *dhcp4.Packet, intf netIface) (*dhcp4.Packet, error) {
-	serverAddr, err := getIPv4AddrForInterface(intf)
+func (h *Handler) handleRelease(ctx context.Context, req *request) (*dhcp4.Packet, error) {
+	pkt := req.pkt
+	serverAddr, err := getIPv4AddrForInterface(req.intf)
 	if err != nil {
 		return nil, err
 	}
@@ -36,7 +37,7 @@ func (h *Handler) handleRelease(ctx context.Context, pkt *dhcp4.Packet, intf net
 		return nil, errNotChosen
 	}
 
-	if err := h.store.Release(ctx, pkt.ClientAddr, pkt.HardwareAddr); err != nil {
+	if err := h.store.Release(ctx, req.scope, pkt.ClientAddr, pkt.HardwareAddr); err != nil {
 		return nil, err
 	}
 

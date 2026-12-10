@@ -22,8 +22,9 @@ import (
 //  1. Accept offer from a server (SELECTING state).
 //  2. Confirm previously assigned IP address (INIT-REBOOT state).
 //  3. Renew/rebind lease for an already received address (RENEWING/REBINDING).
-func (h *Handler) handleRequest(ctx context.Context, pkt *dhcp4.Packet, intf netIface) (*dhcp4.Packet, error) {
-	serverAddr, err := getIPv4AddrForInterface(intf)
+func (h *Handler) handleRequest(ctx context.Context, req *request) (*dhcp4.Packet, error) {
+	pkt := req.pkt
+	serverAddr, err := getIPv4AddrForInterface(req.intf)
 	if err != nil {
 		return nil, err
 	}
@@ -46,7 +47,7 @@ func (h *Handler) handleRequest(ctx context.Context, pkt *dhcp4.Packet, intf net
 
 		h.log.Info("received response to OFFER", "chaddr", pkt.HardwareAddr.String())
 
-		resp, err := h.handleDiscover(ctx, pkt, intf)
+		resp, err := h.handleDiscover(ctx, req)
 		if err != nil {
 			return nil, err
 		}
@@ -61,7 +62,7 @@ func (h *Handler) handleRequest(ctx context.Context, pkt *dhcp4.Packet, intf net
 			"requested_ip", requestedIP.String(),
 		)
 
-		err = h.store.Renew(ctx, requestedIP, pkt.HardwareAddr)
+		err = h.store.Renew(ctx, req.scope, requestedIP, pkt.HardwareAddr)
 		if err != nil {
 			h.log.Warn("requested confirmation but found no record",
 				"chaddr", pkt.HardwareAddr.String(),
@@ -70,7 +71,7 @@ func (h *Handler) handleRequest(ctx context.Context, pkt *dhcp4.Packet, intf net
 			return nil, errNoRecord
 		}
 
-		return h.buildAck(pkt, intf, serverAddr, requestedIP, false)
+		return req.buildAck(serverAddr, requestedIP, false), nil
 	}
 
 	// case 3: RENEWING/REBINDING.
@@ -79,7 +80,7 @@ func (h *Handler) handleRequest(ctx context.Context, pkt *dhcp4.Packet, intf net
 		"ciaddr", pkt.ClientAddr.String(),
 	)
 
-	err = h.store.Renew(ctx, pkt.ClientAddr, pkt.HardwareAddr)
+	err = h.store.Renew(ctx, req.scope, pkt.ClientAddr, pkt.HardwareAddr)
 	if err != nil {
 		h.log.Warn("requested renewal but found no record",
 			"chaddr", pkt.HardwareAddr.String(),
@@ -88,15 +89,13 @@ func (h *Handler) handleRequest(ctx context.Context, pkt *dhcp4.Packet, intf net
 		return nil, errNoRecord
 	}
 
-	return h.buildAck(pkt, intf, serverAddr, pkt.ClientAddr, true)
+	return req.buildAck(serverAddr, pkt.ClientAddr, true), nil
 }
 
 // buildAck constructs a DHCPACK packet.
-func (h *Handler) buildAck(pkt *dhcp4.Packet, intf netIface, serverAddr, yourip []byte, includeClientAddr bool) (*dhcp4.Packet, error) {
-	opts, err := h.makeOptions()
-	if err != nil {
-		return nil, err
-	}
+func (req *request) buildAck(serverAddr, yourip []byte, includeClientAddr bool) *dhcp4.Packet {
+	pkt := req.pkt
+	opts := req.makeOptions()
 	opts[dhcp4.OptServerIdentifier] = serverAddr
 
 	resp := &dhcp4.Packet{
@@ -112,5 +111,5 @@ func (h *Handler) buildAck(pkt *dhcp4.Packet, intf netIface, serverAddr, yourip 
 	if includeClientAddr {
 		resp.ClientAddr = pkt.ClientAddr
 	}
-	return resp, nil
+	return resp
 }

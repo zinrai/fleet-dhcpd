@@ -2,7 +2,8 @@
 
 An HA DHCP server for physical server provisioning over UEFI HTTP Boot.
 Multiple instances share lease state through Consul KV, so any single
-instance can be restarted without service interruption.
+instance can be restarted without service interruption. One cluster
+serves many networks: each network's DHCP relay forwards to it.
 
 The motivation was to have a production DHCP server that can be
 restarted at any time. The architecture of sabakan fit this requirement,
@@ -45,7 +46,10 @@ flowchart LR
 - UEFI HTTP Boot client detection (Option 60 Vendor Class `HTTPClient`)
 - For such a client, the configured URL as BootFilename, and the Vendor
   Class `HTTPClient` the firmware requires in the answer
-- Shared lease state in Consul KV with CAS-based concurrency control
+- Any number of subnets, a request answered from the one it came from:
+  through a DHCP relay, or on a network an instance is attached to
+- Shared lease state in Consul KV with CAS-based concurrency control,
+  the leases of each subnet in a key of their own
 - A lease with more than half of its time left is answered without a
   write, and the client is told the time left
 - At most 128 requests handled at once; a request beyond that is dropped,
@@ -84,18 +88,46 @@ JSON written to `<kv-prefix>/config`:
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `subnet` | string | yes | Subnet in CIDR notation |
-| `range_start` | string | yes | First IP in the offer range |
-| `range_end` | string | yes | Last IP in the offer range |
-| `router` | string | yes | Default gateway offered to clients |
+| `subnets` | []object | yes | The networks to lease addresses on, at least one; they must not overlap |
+| `subnets[].subnet` | string | yes | Subnet in CIDR notation |
+| `subnets[].range_start` | string | yes | First IP in the offer range, within the subnet |
+| `subnets[].range_end` | string | yes | Last IP in the offer range, within the subnet |
+| `subnets[].router` | string | yes | Default gateway offered to clients, within the subnet |
 | `dns` | []string | no | DNS servers offered to clients |
 | `domain_name` | string | no | Domain name offered to clients |
 | `lease_time` | string | no | Duration string, default `1h` |
 | `boot_url` | string | no | URL of the EFI binary a UEFI HTTP Boot client fetches and starts, at most 127 bytes |
 
+Everything outside `subnets` is the same for every subnet.
+
 Configuration is reloaded automatically when the Consul KV value changes.
 Invalid updates are logged and ignored; the previous valid configuration
-continues in effect.
+continues in effect. To serve one more network, add its subnet to the
+list.
+
+## Subnets and relays
+
+A request is answered from the subnet that contains, in this order:
+
+1. the client's own address, when the request carries one (a renewal,
+   a release)
+2. the address a DECLINE refuses
+3. the relay's address (`giaddr`), when the request came through a relay
+4. an address of the interface the request arrived on
+
+A request that belongs to no configured subnet is not answered, and is
+logged.
+
+On a network other than the instances' own, point the DHCP relay at the
+instances. The relay's address has to be in the clients' subnet, since it
+is what selects the subnet. Either form works:
+
+- every instance's address: all of them answer, and the client takes one
+- one address shared by the instances and held by one of them at a time:
+  whichever holds it answers, from the same leases as the others
+
+The instances need a route to each subnet: an answer goes to the relay,
+and a client renews with an instance directly.
 
 ## Operations
 

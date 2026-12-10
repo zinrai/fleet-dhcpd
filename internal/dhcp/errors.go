@@ -19,5 +19,6 @@ var (
 	errNotChosen      = errors.New("not chosen")
 	errNoRecord       = errors.New("no record")
 	errNoAction       = errors.New("no action required")
+	errNoSubnet       = errors.New("no subnet for the request")
 	errUnknownMsgType = errors.New("unknown message type")
 )

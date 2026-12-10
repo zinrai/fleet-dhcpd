@@ -17,8 +17,9 @@ import (
 	"go.universe.tf/netboot/dhcp4"
 )
 
-func (h *Handler) handleDecline(ctx context.Context, pkt *dhcp4.Packet, intf netIface) (*dhcp4.Packet, error) {
-	serverAddr, err := getIPv4AddrForInterface(intf)
+func (h *Handler) handleDecline(ctx context.Context, req *request) (*dhcp4.Packet, error) {
+	pkt := req.pkt
+	serverAddr, err := getIPv4AddrForInterface(req.intf)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +42,7 @@ func (h *Handler) handleDecline(ctx context.Context, pkt *dhcp4.Packet, intf net
 		return nil, err
 	}
 
-	if err := h.store.Decline(ctx, requestedIP, pkt.HardwareAddr); err != nil {
+	if err := h.store.Decline(ctx, req.scope, requestedIP, pkt.HardwareAddr); err != nil {
 		return nil, err
 	}
 

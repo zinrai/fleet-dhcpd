@@ -69,14 +69,12 @@ func run() error {
 
 	cfg := holder.Get()
 	log.Info("initial config loaded",
-		"subnet", cfg.Subnet.String(),
-		"range", fmt.Sprintf("%s-%s", cfg.RangeStart, cfg.RangeEnd),
-		"router", cfg.Router.String(),
+		"subnets", len(cfg.Subnets),
 		"lease_time", cfg.LeaseTime.String(),
 		"boot_url", cfg.BootURL,
 	)
 
-	consulStore := store.NewConsulStore(consulClient, *kvPrefix, holder, log)
+	consulStore := store.NewConsulStore(consulClient, *kvPrefix, log)
 	handler := dhcp.NewHandler(consulStore, holder, log)
 
 	conn, err := dhcp4.NewConn(*listenAddr)

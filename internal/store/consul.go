@@ -71,34 +71,39 @@ func (ls leaseSet) gc(now time.Time) {
 	}
 }
 
-// ConsulStore is a LeaseStore that keeps state in Consul KV. All leases
-// for a cluster live in a single key (leasesKey) and are updated via
-// CAS to serialize concurrent writes across instances.
+// ConsulStore is a LeaseStore that keeps state in Consul KV. The leases
+// of one subnet live in a single key and are updated via CAS to serialize
+// concurrent writes across instances.
 type ConsulStore struct {
-	client    *api.Client
-	leasesKey string
-	config    *config.Holder
-	log       *slog.Logger
+	client   *api.Client
+	kvPrefix string
+	log      *slog.Logger
 }
 
 // NewConsulStore returns a ConsulStore that uses the given Consul client
 // and KV prefix.
-func NewConsulStore(client *api.Client, kvPrefix string, cfg *config.Holder, log *slog.Logger) *ConsulStore {
+func NewConsulStore(client *api.Client, kvPrefix string, log *slog.Logger) *ConsulStore {
 	return &ConsulStore{
-		client:    client,
-		leasesKey: path.Join(kvPrefix, "leases"),
-		config:    cfg,
-		log:       log,
+		client:   client,
+		kvPrefix: kvPrefix,
+		log:      log,
 	}
+}
+
+// A key per subnet, not one for the cluster: clients booting in one subnet
+// then contend for writes with that subnet alone, and a value holds no
+// more leases than the subnet has addresses.
+func (s *ConsulStore) leasesKey(subnet *config.Subnet) string {
+	return path.Join(s.kvPrefix, "leases", subnet.Key())
 }
 
 // readLeases fetches the current leaseSet from Consul along with its
 // ModifyIndex. An empty result is returned with index 0 when the key
 // does not exist yet.
-func (s *ConsulStore) readLeases(ctx context.Context) (leaseSet, uint64, error) {
-	pair, _, err := s.client.KV().Get(s.leasesKey, (&api.QueryOptions{}).WithContext(ctx))
+func (s *ConsulStore) readLeases(ctx context.Context, key string) (leaseSet, uint64, error) {
+	pair, _, err := s.client.KV().Get(key, (&api.QueryOptions{}).WithContext(ctx))
 	if err != nil {
-		return nil, 0, fmt.Errorf("consul get %s: %w", s.leasesKey, err)
+		return nil, 0, fmt.Errorf("consul get %s: %w", key, err)
 	}
 	if pair == nil {
 		return make(leaseSet), 0, nil
@@ -113,13 +118,13 @@ func (s *ConsulStore) readLeases(ctx context.Context) (leaseSet, uint64, error) 
 	return ls, pair.ModifyIndex, nil
 }
 
-func (s *ConsulStore) writeLeasesCAS(ctx context.Context, ls leaseSet, modifyIndex uint64) (bool, error) {
+func (s *ConsulStore) writeLeasesCAS(ctx context.Context, key string, ls leaseSet, modifyIndex uint64) (bool, error) {
 	data, err := json.Marshal(ls)
 	if err != nil {
 		return false, fmt.Errorf("encode leases: %w", err)
 	}
 	pair := &api.KVPair{
-		Key:         s.leasesKey,
+		Key:         key,
 		Value:       data,
 		ModifyIndex: modifyIndex,
 	}
@@ -130,16 +135,12 @@ func (s *ConsulStore) writeLeasesCAS(ctx context.Context, ls leaseSet, modifyInd
 	return ok, nil
 }
 
-func (s *ConsulStore) Allocate(ctx context.Context, hwaddr net.HardwareAddr) (net.IP, time.Time, error) {
-	cfg := s.config.Get()
-	if cfg == nil {
-		return nil, time.Time{}, errors.New("no configuration available")
-	}
-
+func (s *ConsulStore) Allocate(ctx context.Context, scope Scope, hwaddr net.HardwareAddr) (net.IP, time.Time, error) {
+	leasesKey := s.leasesKey(scope.Subnet)
 	key := hwaddr.String()
 
 	for attempt := 0; attempt < maxCASRetries; attempt++ {
-		ls, idx, err := s.readLeases(ctx)
+		ls, idx, err := s.readLeases(ctx, leasesKey)
 		if err != nil {
 			return nil, time.Time{}, err
 		}
@@ -153,7 +154,7 @@ func (s *ConsulStore) Allocate(ctx context.Context, hwaddr net.HardwareAddr) (ne
 		// write per request makes all of them contend for the leases
 		// key. Half, as a client renews at half of the time it was
 		// given.
-		if held && existing.ExpiresAt.Sub(now) >= cfg.LeaseTime/2 {
+		if held && existing.ExpiresAt.Sub(now) >= scope.LeaseTime/2 {
 			return net.ParseIP(existing.IP).To4(), existing.ExpiresAt, nil
 		}
 
@@ -161,19 +162,19 @@ func (s *ConsulStore) Allocate(ctx context.Context, hwaddr net.HardwareAddr) (ne
 		if held {
 			chosen = net.ParseIP(existing.IP).To4()
 		} else {
-			chosen = firstFreeIP(ls, cfg, now)
+			chosen = firstFreeIP(ls, scope.Subnet, now)
 		}
 		if chosen == nil {
 			return nil, time.Time{}, errors.New("no IP available in pool")
 		}
 
-		expiresAt := now.Add(cfg.LeaseTime)
+		expiresAt := now.Add(scope.LeaseTime)
 		ls[key] = leaseRecord{
 			IP:        chosen.String(),
 			ExpiresAt: expiresAt,
 		}
 
-		ok, err := s.writeLeasesCAS(ctx, ls, idx)
+		ok, err := s.writeLeasesCAS(ctx, leasesKey, ls, idx)
 		if err != nil {
 			return nil, time.Time{}, err
 		}
@@ -185,9 +186,9 @@ func (s *ConsulStore) Allocate(ctx context.Context, hwaddr net.HardwareAddr) (ne
 	return nil, time.Time{}, fmt.Errorf("CAS retries exhausted on Allocate")
 }
 
-func firstFreeIP(ls leaseSet, cfg *config.Config, now time.Time) net.IP {
-	start := ipToUint32(cfg.RangeStart)
-	end := ipToUint32(cfg.RangeEnd)
+func firstFreeIP(ls leaseSet, subnet *config.Subnet, now time.Time) net.IP {
+	start := ipToUint32(subnet.RangeStart)
+	end := ipToUint32(subnet.RangeEnd)
 	for n := start; n <= end; n++ {
 		ip := uint32ToIP(n)
 		if !ls.inUse(ip, now) {
@@ -197,17 +198,13 @@ func firstFreeIP(ls leaseSet, cfg *config.Config, now time.Time) net.IP {
 	return nil
 }
 
-func (s *ConsulStore) Renew(ctx context.Context, ip net.IP, hwaddr net.HardwareAddr) error {
-	cfg := s.config.Get()
-	if cfg == nil {
-		return errors.New("no configuration available")
-	}
-
+func (s *ConsulStore) Renew(ctx context.Context, scope Scope, ip net.IP, hwaddr net.HardwareAddr) error {
+	leasesKey := s.leasesKey(scope.Subnet)
 	key := hwaddr.String()
 	target := ip.To4().String()
 
 	for attempt := 0; attempt < maxCASRetries; attempt++ {
-		ls, idx, err := s.readLeases(ctx)
+		ls, idx, err := s.readLeases(ctx, leasesKey)
 		if err != nil {
 			return err
 		}
@@ -220,10 +217,10 @@ func (s *ConsulStore) Renew(ctx context.Context, ip net.IP, hwaddr net.HardwareA
 			return fmt.Errorf("lease IP mismatch for %s: have %s, requested %s", key, existing.IP, target)
 		}
 
-		existing.ExpiresAt = time.Now().Add(cfg.LeaseTime)
+		existing.ExpiresAt = time.Now().Add(scope.LeaseTime)
 		ls[key] = existing
 
-		ok, err = s.writeLeasesCAS(ctx, ls, idx)
+		ok, err = s.writeLeasesCAS(ctx, leasesKey, ls, idx)
 		if err != nil {
 			return err
 		}
@@ -235,12 +232,13 @@ func (s *ConsulStore) Renew(ctx context.Context, ip net.IP, hwaddr net.HardwareA
 	return fmt.Errorf("CAS retries exhausted on Renew")
 }
 
-func (s *ConsulStore) Release(ctx context.Context, ip net.IP, hwaddr net.HardwareAddr) error {
+func (s *ConsulStore) Release(ctx context.Context, scope Scope, ip net.IP, hwaddr net.HardwareAddr) error {
+	leasesKey := s.leasesKey(scope.Subnet)
 	key := hwaddr.String()
 	target := ip.To4().String()
 
 	for attempt := 0; attempt < maxCASRetries; attempt++ {
-		ls, idx, err := s.readLeases(ctx)
+		ls, idx, err := s.readLeases(ctx, leasesKey)
 		if err != nil {
 			return err
 		}
@@ -255,7 +253,7 @@ func (s *ConsulStore) Release(ctx context.Context, ip net.IP, hwaddr net.Hardwar
 
 		delete(ls, key)
 
-		ok, err = s.writeLeasesCAS(ctx, ls, idx)
+		ok, err = s.writeLeasesCAS(ctx, leasesKey, ls, idx)
 		if err != nil {
 			return err
 		}
@@ -267,12 +265,13 @@ func (s *ConsulStore) Release(ctx context.Context, ip net.IP, hwaddr net.Hardwar
 	return fmt.Errorf("CAS retries exhausted on Release")
 }
 
-func (s *ConsulStore) Decline(ctx context.Context, ip net.IP, hwaddr net.HardwareAddr) error {
+func (s *ConsulStore) Decline(ctx context.Context, scope Scope, ip net.IP, hwaddr net.HardwareAddr) error {
+	leasesKey := s.leasesKey(scope.Subnet)
 	key := hwaddr.String()
 	declinedKey := declinedPrefix + ip.To4().String()
 
 	for attempt := 0; attempt < maxCASRetries; attempt++ {
-		ls, idx, err := s.readLeases(ctx)
+		ls, idx, err := s.readLeases(ctx, leasesKey)
 		if err != nil {
 			return err
 		}
@@ -285,7 +284,7 @@ func (s *ConsulStore) Decline(ctx context.Context, ip net.IP, hwaddr net.Hardwar
 			ExpiresAt: time.Now().Add(24 * time.Hour),
 		}
 
-		ok, err := s.writeLeasesCAS(ctx, ls, idx)
+		ok, err := s.writeLeasesCAS(ctx, leasesKey, ls, idx)
 		if err != nil {
 			return err
 		}

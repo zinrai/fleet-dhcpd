@@ -123,7 +123,7 @@ func (s *Server) handle(ctx context.Context, pkt *dhcp4.Packet, intf *net.Interf
 
 	resp, err := s.handler.ServeDHCP(ctx, pkt, nativeInterface{intf})
 	switch err {
-	case errNotChosen, errNoRecord, errNoAction, errUnknownMsgType:
+	case errNotChosen, errNoRecord, errNoAction, errNoSubnet, errUnknownMsgType:
 		return
 	case nil:
 		// continue to send

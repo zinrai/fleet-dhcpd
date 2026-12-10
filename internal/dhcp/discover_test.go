@@ -11,12 +11,12 @@ import (
 	"go.universe.tf/netboot/dhcp4"
 
 	"github.com/zinrai/fleet-dhcpd/internal/config"
+	"github.com/zinrai/fleet-dhcpd/internal/store"
 )
 
 const (
 	testBootURL    = "http://boot.example.com/ipxe.efi"
 	testServerAddr = "192.168.10.2"
-	testLeasedAddr = "192.168.10.100"
 
 	// What OVMF sends, and what iPXE sends once the firmware has started it.
 	classHTTPBoot = "HTTPClient:Arch:00016:UNDI:003000"
@@ -25,18 +25,42 @@ const (
 )
 
 // A store whose lease has leaseLeft to run, whatever the configured lease
-// time is.
+// time is. It leases the first address of the subnet it is asked about, and
+// remembers which subnet each operation was for.
 type fixedStore struct {
 	leaseLeft time.Duration
+	asked     *[]string
 }
 
-func (s fixedStore) Allocate(context.Context, net.HardwareAddr) (net.IP, time.Time, error) {
-	return net.ParseIP(testLeasedAddr).To4(), time.Now().Add(s.leaseLeft), nil
+func newFixedStore(leaseLeft time.Duration) fixedStore {
+	return fixedStore{leaseLeft: leaseLeft, asked: new([]string)}
 }
-func (fixedStore) Renew(context.Context, net.IP, net.HardwareAddr) error   { return nil }
-func (fixedStore) Release(context.Context, net.IP, net.HardwareAddr) error { return nil }
-func (fixedStore) Decline(context.Context, net.IP, net.HardwareAddr) error { return nil }
 
+func (s fixedStore) note(op string, scope store.Scope) {
+	*s.asked = append(*s.asked, op+" "+scope.Subnet.Net.String())
+}
+
+func (s fixedStore) Allocate(_ context.Context, scope store.Scope, _ net.HardwareAddr) (net.IP, time.Time, error) {
+	s.note("allocate", scope)
+	return scope.Subnet.RangeStart, time.Now().Add(s.leaseLeft), nil
+}
+
+func (s fixedStore) Renew(_ context.Context, scope store.Scope, _ net.IP, _ net.HardwareAddr) error {
+	s.note("renew", scope)
+	return nil
+}
+
+func (s fixedStore) Release(_ context.Context, scope store.Scope, _ net.IP, _ net.HardwareAddr) error {
+	s.note("release", scope)
+	return nil
+}
+
+func (s fixedStore) Decline(_ context.Context, scope store.Scope, _ net.IP, _ net.HardwareAddr) error {
+	s.note("decline", scope)
+	return nil
+}
+
+// An interface in the first of the two configured subnets.
 type fixedIface struct{}
 
 func (fixedIface) Name() string { return "test0" }
@@ -50,10 +74,10 @@ func (fixedIface) Addrs() ([]net.Addr, error) {
 func newTestHandler(t *testing.T, store fixedStore) *Handler {
 	t.Helper()
 	cfg, err := config.Parse([]byte(`{
-  "subnet": "192.168.10.0/24",
-  "range_start": "192.168.10.100",
-  "range_end": "192.168.10.200",
-  "router": "192.168.10.1",
+  "subnets": [
+    {"subnet": "192.168.10.0/24", "range_start": "192.168.10.100", "range_end": "192.168.10.200", "router": "192.168.10.1"},
+    {"subnet": "192.168.20.0/24", "range_start": "192.168.20.100", "range_end": "192.168.20.200", "router": "192.168.20.1"}
+  ],
   "boot_url": "` + testBootURL + `"
 }`))
 	if err != nil {
@@ -63,7 +87,7 @@ func newTestHandler(t *testing.T, store fixedStore) *Handler {
 	return NewHandler(store, config.NewHolder(cfg), log)
 }
 
-func request(typ dhcp4.MessageType, options dhcp4.Options) *dhcp4.Packet {
+func message(typ dhcp4.MessageType, options dhcp4.Options) *dhcp4.Packet {
 	return &dhcp4.Packet{
 		Type:          typ,
 		TransactionID: []byte{1, 2, 3, 4},
@@ -73,14 +97,14 @@ func request(typ dhcp4.MessageType, options dhcp4.Options) *dhcp4.Packet {
 }
 
 func discoverFrom(vendorClass string) *dhcp4.Packet {
-	return request(dhcp4.MsgDiscover, dhcp4.Options{
+	return message(dhcp4.MsgDiscover, dhcp4.Options{
 		dhcp4.OptVendorIdentifier: []byte(vendorClass),
 	})
 }
 
 // The REQUEST of a client that selected this server's offer.
 func selectingRequestFrom(vendorClass string) *dhcp4.Packet {
-	return request(dhcp4.MsgRequest, dhcp4.Options{
+	return message(dhcp4.MsgRequest, dhcp4.Options{
 		dhcp4.OptVendorIdentifier: []byte(vendorClass),
 		dhcp4.OptServerIdentifier: net.ParseIP(testServerAddr).To4(),
 	})
@@ -88,7 +112,7 @@ func selectingRequestFrom(vendorClass string) *dhcp4.Packet {
 
 func serve(t *testing.T, pkt *dhcp4.Packet) *dhcp4.Packet {
 	t.Helper()
-	return serveWith(t, fixedStore{leaseLeft: time.Hour}, pkt)
+	return serveWith(t, newFixedStore(time.Hour), pkt)
 }
 
 func serveWith(t *testing.T, store fixedStore, pkt *dhcp4.Packet) *dhcp4.Packet {
@@ -169,7 +193,7 @@ func leaseTimeOf(t *testing.T, resp *dhcp4.Packet) time.Duration {
 
 // The configured lease time is one hour.
 func TestClientIsToldTheTimeItsLeaseHasLeft(t *testing.T) {
-	store := fixedStore{leaseLeft: 40 * time.Minute}
+	store := newFixedStore(40 * time.Minute)
 
 	resp := serveWith(t, store, discoverFrom(classPXE))
 
